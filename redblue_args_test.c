@@ -151,6 +151,36 @@ main(void)
 	parse_fails("mode-set is not for dxgi", 4, mode_set_dxgi);
 	char *exclusive_and_borderless[] = {"redblue", "--api=dxgi", "--exclusive", "--fullscreen"};
 	parse_fails("exclusive with borderless", 4, exclusive_and_borderless);
+	{
+		char *argv[] = {"redblue", "--api=vk", "--fullscreen", "--inset=1"};
+		struct redblue_args a = parse_ok("fullscreen with inset", 4, argv);
+		check(a.fullscreen && a.inset == 1, "inset 1 with borderless fullscreen");
+	}
+	{
+		char *argv[] = {"redblue", "--api=vk", "--fullscreen"};
+		struct redblue_args a = parse_ok("fullscreen without inset", 3, argv);
+		check(a.inset == 0, "no inset by default");
+	}
+	{
+		char *argv[] = {"redblue", "--api=vk", "--exclusive", "--present-mode=mailbox"};
+		struct redblue_args a = parse_ok("mailbox", 4, argv);
+		check(a.vk_present_mode == 1 && a.vk_present_mode_given, "present mode mailbox");
+	}
+	{
+		char *argv[] = {"redblue", "--api=vk"};
+		struct redblue_args a = parse_ok("default present mode", 2, argv);
+		check(a.vk_present_mode == 0 && !a.vk_present_mode_given, "fifo by default");
+	}
+	char *pm_gl[] = {"redblue", "--api=gl", "--present-mode=immediate"};
+	parse_fails("present mode is vk only", 3, pm_gl);
+	char *pm_bad[] = {"redblue", "--api=vk", "--present-mode=relaxed"};
+	parse_fails("unknown present mode", 3, pm_bad);
+	char *inset_windowed[] = {"redblue", "--api=vk", "--inset=1"};
+	parse_fails("inset needs fullscreen", 3, inset_windowed);
+	char *inset_exclusive[] = {"redblue", "--api=vk", "--exclusive", "--inset=1"};
+	parse_fails("inset is not for exclusive", 4, inset_exclusive);
+	char *inset_zero[] = {"redblue", "--api=vk", "--fullscreen", "--inset=0"};
+	parse_fails("inset 0 rejected", 4, inset_zero);
 	char *list_and_api[] = {"redblue", "--list", "--api=gl"};
 	parse_fails("list with api", 3, list_and_api);
 

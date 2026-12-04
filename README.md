@@ -63,6 +63,8 @@ redblue --api=dxgi|gl|vk [--adapter=N] [--output=N] [--seconds=S]
 |---|---|
 | (none) | 640x360 window on the output |
 | `--fullscreen` | borderless `WS_POPUP` window covering the output, not topmost (all APIs) |
+| `--present-mode=M` | vk: `fifo` (default, vsync), `mailbox` or `immediate`. In clone mode one present flips two outputs; if FIFO waits for both outputs' vblanks, mailbox/immediate shows whether the halving is that wait |
+| `--inset=N` | with `--fullscreen`: the window leaves N columns (1..256) at the output's right edge uncovered. Windows presents a window covering the whole output directly (independent flip, like exclusive fullscreen) but composes a smaller one, so this compares the two paths at nearly the same size |
 | `--exclusive` | dxgi: `SetFullscreenState(TRUE)`. gl/vk: what GLFW 3.4 `glfwSetWindowMonitor` does on Win32 with the monitor's current mode: `WS_POPUP \| WS_CLIPSIBLINGS \| WS_CLIPCHILDREN`, `WS_EX_APPWINDOW \| WS_EX_TOPMOST`, `SetWindowPos(HWND_TOPMOST, rcMonitor)`, `SetThreadExecutionState(ES_DISPLAY_REQUIRED)`. GLFW does not call `ChangeDisplaySettingsExW` when the requested mode is the current one |
 | `--mode-set` | gl/vk with `--exclusive`: also `ChangeDisplaySettingsExW(device, current mode, CDS_FULLSCREEN)`, restored on exit (GLFW's path when the mode differs) |
 | `--vk-fse` | vk: `VK_EXT_full_screen_exclusive` with `APPLICATION_CONTROLLED` on the output's `HMONITOR`, `vkAcquireFullScreenExclusiveModeEXT` on a borderless window covering the output. Prints `full_screen_exclusive_acquire=` (0 = acquired) |
@@ -85,6 +87,9 @@ window in front:
 redblue --list
 redblue --api=vk --seconds=10
 redblue --api=vk --seconds=10 --fullscreen
+redblue --api=vk --seconds=10 --fullscreen --inset=1
+redblue --api=vk --seconds=10 --exclusive --present-mode=mailbox
+redblue --api=vk --seconds=10 --exclusive --present-mode=immediate
 redblue --api=vk --seconds=10 --exclusive
 redblue --api=vk --seconds=10 --exclusive --mono
 redblue --api=vk --seconds=10 --exclusive --mode-set

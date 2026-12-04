@@ -24,6 +24,10 @@ struct redblue_args
 	double seconds;
 	// Borderless window covering the output (all APIs).
 	bool fullscreen;
+	// With --fullscreen: leave this many columns at the output's right edge
+	// uncovered, so Windows keeps composing the window instead of presenting it
+	// directly (independent flip) as it does for a window covering the output.
+	unsigned inset;
 	// Exclusive fullscreen. dxgi: SetFullscreenState. gl/vk: what GLFW's
 	// glfwSetWindowMonitor does on Win32 with the monitor's current mode (a
 	// WS_POPUP, WS_EX_TOPMOST window on the monitor rect).
@@ -36,6 +40,9 @@ struct redblue_args
 	bool vk_fse;
 	// vk only: one-layer swapchain (control run: same window, no stereo).
 	bool mono;
+	// vk only: swapchain present mode, 0 fifo (default), 1 mailbox, 2 immediate.
+	unsigned vk_present_mode;
+	bool vk_present_mode_given;
 };
 
 bool

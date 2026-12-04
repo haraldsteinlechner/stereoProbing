@@ -234,14 +234,19 @@ close_target(struct target *t)
 	}
 }
 
-// Borderless covers the output; otherwise a 640x360 window on it.
+// Borderless covers the output, minus `inset` columns at its right edge;
+// otherwise a 640x360 window on it.
 static HWND
-target_window(const struct target *t, const wchar_t *title, bool borderless)
+target_window(const struct target *t, const wchar_t *title, bool borderless, unsigned inset)
 {
 	RECT r = t->rect;
-	HWND hwnd = borderless
-	                ? window_create(title, WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top)
-	                : window_create(title, WS_OVERLAPPEDWINDOW, r.left + 50, r.top + 50, 640, 360);
+	const int width = (int)(r.right - r.left) - (int)inset;
+	const int height = (int)(r.bottom - r.top);
+	HWND hwnd = borderless ? window_create(title, WS_POPUP, r.left, r.top, width, height)
+	                       : window_create(title, WS_OVERLAPPEDWINDOW, r.left + 50, r.top + 50, 640, 360);
+	if (borderless) {
+		printf("window borderless rect=%ld,%ld %dx%d inset=%u\n", r.left, r.top, width, height, inset);
+	}
 	SetForegroundWindow(hwnd);
 	window_pump_messages();
 	return hwnd;
@@ -340,7 +345,7 @@ run_dxgi(const struct target *t, const struct redblue_args *args)
 		printf("error=exclusive fullscreen needs an output of the adapter\n");
 		return EXIT_ERROR;
 	}
-	HWND hwnd = target_window(t, L"redblue DXGI", args->fullscreen);
+	HWND hwnd = target_window(t, L"redblue DXGI", args->fullscreen, args->inset);
 	DXGI_SWAP_CHAIN_DESC1 scd = {0};
 	scd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	scd.Stereo = TRUE;
@@ -448,7 +453,7 @@ run_gl(const struct target *t, const struct redblue_args *args)
 		}
 		hwnd = excl.hwnd;
 	} else {
-		hwnd = target_window(t, L"redblue OpenGL", args->fullscreen);
+		hwnd = target_window(t, L"redblue OpenGL", args->fullscreen, args->inset);
 	}
 	HDC hdc = GetDC(hwnd);
 	int total = DescribePixelFormat(hdc, 1, sizeof(PIXELFORMATDESCRIPTOR), NULL);
@@ -651,7 +656,7 @@ run_vk(const struct target *t, const struct redblue_args *args)
 		}
 		hwnd = excl.hwnd;
 	} else {
-		hwnd = target_window(t, L"redblue Vulkan", args->fullscreen || args->vk_fse);
+		hwnd = target_window(t, L"redblue Vulkan", args->fullscreen || args->vk_fse, args->inset);
 	}
 	VkWin32SurfaceCreateInfoKHR sci = {.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
 	                                   .hinstance = GetModuleHandleW(NULL),
@@ -754,6 +759,23 @@ run_vk(const struct target *t, const struct redblue_args *args)
 	    .sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT,
 	    .pNext = &fse_win32,
 	    .fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT};
+	static const VkPresentModeKHR present_modes[] = {VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_MAILBOX_KHR,
+	                                                 VK_PRESENT_MODE_IMMEDIATE_KHR};
+	static const char *const present_mode_names[] = {"fifo", "mailbox", "immediate"};
+	const VkPresentModeKHR present_mode = present_modes[args->vk_present_mode];
+	{
+		VkPresentModeKHR modes[16];
+		uint32_t mode_count = 16;
+		vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &mode_count, modes);
+		bool supported = false;
+		for (uint32_t i = 0; i < mode_count; i++) {
+			supported = supported || modes[i] == present_mode;
+		}
+		if (!supported) {
+			printf("error=present mode %s not offered by the surface\n", present_mode_names[args->vk_present_mode]);
+			return EXIT_ERROR;
+		}
+	}
 	VkSwapchainCreateInfoKHR swci = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
 	                                 .pNext = args->vk_fse ? &fse_info : NULL,
 	                                 .surface = surface,
@@ -766,12 +788,13 @@ run_vk(const struct target *t, const struct redblue_args *args)
 	                                 .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
 	                                 .preTransform = caps.currentTransform,
 	                                 .compositeAlpha = alpha,
-	                                 .presentMode = VK_PRESENT_MODE_FIFO_KHR,
+	                                 .presentMode = present_mode,
 	                                 .clipped = VK_TRUE};
 	VkSwapchainKHR swapchain;
 	res = vkCreateSwapchainKHR(device, &swci, NULL, &swapchain);
-	printf("vk swapchain_result=%d layers=%u extent=%ux%u format=%d present_mode=fifo\n", res,
-	       layers, extent.width, extent.height, format.format);
+	printf("vk swapchain_result=%d layers=%u extent=%ux%u format=%d present_mode=%s images=%u\n", res,
+	       layers, extent.width, extent.height, format.format,
+	       present_mode_names[args->vk_present_mode], image_count);
 	if (res != VK_SUCCESS) {
 		return EXIT_ERROR;
 	}
@@ -912,16 +935,19 @@ run_vk(const struct target *t, const struct redblue_args *args)
 static const char USAGE[] =
     "usage: redblue --list\n"
     "       redblue --api=dxgi|gl|vk [--adapter=N] [--output=N] [--seconds=S]\n"
-    "               [--fullscreen | --exclusive [--mode-set] | --vk-fse] [--mono]\n"
+    "               [--fullscreen [--inset=N] | --exclusive [--mode-set] | --vk-fse] [--mono]\n"
+    "               [--present-mode=fifo|mailbox|immediate]\n"
     "  left eye = blue, right eye = red, vsync on; Esc or close ends early\n"
     "  --adapter/--output  indices from --list (default: the Windows main screen)\n"
     "  --seconds=S         run time (default 10)\n"
     "  --fullscreen        borderless window covering the output\n"
+    "  --inset=N           --fullscreen minus N columns at the right edge (stays composed)\n"
     "  --exclusive         dxgi: SetFullscreenState; gl/vk: GLFW glfwSetWindowMonitor\n"
     "                      equivalent (topmost popup on the monitor, current mode)\n"
     "  --mode-set          gl/vk --exclusive: also ChangeDisplaySettingsExW(CDS_FULLSCREEN)\n"
     "  --vk-fse            vk: VK_EXT_full_screen_exclusive (application controlled)\n"
     "  --mono              vk: one-layer swapchain, control run without stereo\n"
+    "  --present-mode=M    vk: fifo (default, vsync), mailbox or immediate\n"
     "  every run prints presents per second and a present_rate_hz summary\n"
     "exit: 0 API accepted two-eye frames (check the glasses), 1 error, 2 API offers no stereo, 64 usage\n";
 

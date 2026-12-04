@@ -68,6 +68,23 @@ redblue_parse_args(int argc, char **argv, struct redblue_args *out, char *error,
 				snprintf(error, error_size, "bad output index \"%s\"", v);
 				return false;
 			}
+		} else if ((v = value_of(arg, "--present-mode=")) != NULL) {
+			if (strcmp(v, "fifo") == 0) {
+				out->vk_present_mode = 0;
+			} else if (strcmp(v, "mailbox") == 0) {
+				out->vk_present_mode = 1;
+			} else if (strcmp(v, "immediate") == 0) {
+				out->vk_present_mode = 2;
+			} else {
+				snprintf(error, error_size, "unknown present mode \"%s\" (fifo, mailbox, immediate)", v);
+				return false;
+			}
+			out->vk_present_mode_given = true;
+		} else if ((v = value_of(arg, "--inset=")) != NULL) {
+			if (!parse_unsigned(v, &out->inset) || out->inset == 0 || out->inset > 256) {
+				snprintf(error, error_size, "bad inset \"%s\" (1..256 columns)", v);
+				return false;
+			}
 		} else if ((v = value_of(arg, "--seconds=")) != NULL) {
 			char *end;
 			out->seconds = strtod(v, &end);
@@ -86,6 +103,14 @@ redblue_parse_args(int argc, char **argv, struct redblue_args *out, char *error,
 	}
 	if ((int)out->fullscreen + (int)out->exclusive + (int)out->vk_fse > 1) {
 		snprintf(error, error_size, "use one of --fullscreen, --exclusive, --vk-fse");
+		return false;
+	}
+	if (out->inset != 0 && !out->fullscreen) {
+		snprintf(error, error_size, "--inset is for --fullscreen");
+		return false;
+	}
+	if (out->vk_present_mode_given && out->api != REDBLUE_API_VK) {
+		snprintf(error, error_size, "--present-mode is for --api=vk");
 		return false;
 	}
 	if (out->mono && out->api != REDBLUE_API_VK) {
