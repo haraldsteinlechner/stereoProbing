@@ -55,8 +55,50 @@ sees.
 
 ```
 redblue --list
-redblue --api=dxgi|gl|vk [--adapter=N] [--output=N] [--seconds=S] [--fullscreen | --exclusive]
+redblue --api=dxgi|gl|vk [--adapter=N] [--output=N] [--seconds=S]
+        [--fullscreen | --exclusive [--mode-set] | --vk-fse] [--mono]
 ```
+
+| option | window and presentation |
+|---|---|
+| (none) | 640x360 window on the output |
+| `--fullscreen` | borderless `WS_POPUP` window covering the output, not topmost (all APIs) |
+| `--exclusive` | dxgi: `SetFullscreenState(TRUE)`. gl/vk: what GLFW 3.4 `glfwSetWindowMonitor` does on Win32 with the monitor's current mode: `WS_POPUP \| WS_CLIPSIBLINGS \| WS_CLIPCHILDREN`, `WS_EX_APPWINDOW \| WS_EX_TOPMOST`, `SetWindowPos(HWND_TOPMOST, rcMonitor)`, `SetThreadExecutionState(ES_DISPLAY_REQUIRED)`. GLFW does not call `ChangeDisplaySettingsExW` when the requested mode is the current one |
+| `--mode-set` | gl/vk with `--exclusive`: also `ChangeDisplaySettingsExW(device, current mode, CDS_FULLSCREEN)`, restored on exit (GLFW's path when the mode differs) |
+| `--vk-fse` | vk: `VK_EXT_full_screen_exclusive` with `APPLICATION_CONTROLLED` on the output's `HMONITOR`, `vkAcquireFullScreenExclusiveModeEXT` on a borderless window covering the output. Prints `full_screen_exclusive_acquire=` (0 = acquired) |
+| `--mono` | vk: one-layer swapchain in the same window, the control run without stereo |
+
+Every run prints the presents of each second (`presents_in_second=`) and a
+summary (`present_rate_hz=`). Without stereo, vk runs mono so the present rate
+is still measured (exit 2 stays). The process is per-monitor DPI aware like
+GLFW, so a window covering a scaled output gets the output's real pixel size;
+a DPI-unaware window is scaled and always composed by DWM.
+
+### NVIDIA report: quad-buffer stereo at half rate in exclusive fullscreen
+
+Make the stereo display the Windows main screen (or pass `--adapter`/`--output`
+from `--list`), set the driver's stereo mode as used (for example clone mode for
+passive stereo), close other fullscreen apps, and run each for 10 s, keeping the
+window in front:
+
+```
+redblue --list
+redblue --api=vk --seconds=10
+redblue --api=vk --seconds=10 --fullscreen
+redblue --api=vk --seconds=10 --exclusive
+redblue --api=vk --seconds=10 --exclusive --mono
+redblue --api=vk --seconds=10 --exclusive --mode-set
+redblue --api=vk --seconds=10 --vk-fse
+redblue --api=gl --seconds=10 --fullscreen
+redblue --api=gl --seconds=10 --exclusive
+redblue --api=dxgi --seconds=10 --fullscreen
+redblue --api=dxgi --seconds=10 --exclusive
+```
+
+Compare `presents_in_second=` and `present_rate_hz=` with the display's
+refresh (`target current_mode=`). Observed with a GLFW Vulkan application (NVIDIA, clone mode): stereo
+at the full refresh windowed and borderless, half the refresh in GLFW exclusive
+fullscreen. `--exclusive --mono` shows whether the halving needs stereo (`layers=2`).
 
 Left eye is blue, right eye is red, with vsync on. Esc or closing the window
 ends the run early.
@@ -74,9 +116,11 @@ ends the run early.
   (measured: NVIDIA).
 - `--fullscreen` opens a borderless window covering the output (all APIs).
   The `test_*.cmd` scripts use it.
-- `--exclusive` (dxgi only) uses exclusive fullscreen (`SetFullscreenState`).
-  Measured on NVIDIA: when the window loses focus, presents return
-  `DXGI_STATUS_OCCLUDED` and later `DXGI_ERROR_INVALID_CALL`.
+- dxgi `--exclusive` (`SetFullscreenState`): measured on NVIDIA, when the
+  window loses focus, presents return `DXGI_STATUS_OCCLUDED` and later
+  `DXGI_ERROR_INVALID_CALL`. Started from a shell without the foreground it
+  fails with `0x887a0022` (`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`, measured: AMD
+  W7600); start it from Explorer or a focused console.
 - OpenGL uses the driver Windows assigns to the process. On hybrid laptops it
   can be the integrated GPU's driver even for a window on another GPU's screen.
   Check `renderer=` in the output.

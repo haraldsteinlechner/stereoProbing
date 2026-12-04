@@ -117,8 +117,38 @@ main(void)
 		struct redblue_args a = parse_ok("dxgi exclusive", 3, argv);
 		check(a.exclusive && !a.fullscreen, "exclusive is separate from borderless fullscreen");
 	}
-	char *exclusive_gl[] = {"redblue", "--api=gl", "--exclusive"};
-	parse_fails("exclusive is dxgi only", 3, exclusive_gl);
+	{
+		char *argv[] = {"redblue", "--api=gl", "--exclusive"};
+		struct redblue_args a = parse_ok("gl exclusive", 3, argv);
+		check(a.exclusive && !a.mode_set, "gl exclusive without mode set");
+	}
+	{
+		char *argv[] = {"redblue", "--api=vk", "--exclusive", "--mode-set"};
+		struct redblue_args a = parse_ok("vk exclusive mode set", 4, argv);
+		check(a.exclusive && a.mode_set, "vk exclusive with mode set");
+	}
+	{
+		char *argv[] = {"redblue", "--api=vk", "--vk-fse"};
+		struct redblue_args a = parse_ok("vk fse", 3, argv);
+		check(a.vk_fse && !a.exclusive && !a.fullscreen, "vk fse is its own window mode");
+	}
+	{
+		char *argv[] = {"redblue", "--api=vk", "--exclusive", "--mono"};
+		struct redblue_args a = parse_ok("vk exclusive mono", 4, argv);
+		check(a.mono && a.exclusive, "mono control in the exclusive window");
+	}
+	char *mono_gl[] = {"redblue", "--api=gl", "--mono"};
+	parse_fails("mono is vk only", 3, mono_gl);
+	char *fse_gl[] = {"redblue", "--api=gl", "--vk-fse"};
+	parse_fails("vk-fse is vk only", 3, fse_gl);
+	char *fse_and_borderless[] = {"redblue", "--api=vk", "--vk-fse", "--fullscreen"};
+	parse_fails("vk-fse with borderless", 4, fse_and_borderless);
+	char *fse_and_exclusive[] = {"redblue", "--api=vk", "--vk-fse", "--exclusive"};
+	parse_fails("vk-fse with exclusive", 4, fse_and_exclusive);
+	char *mode_set_alone[] = {"redblue", "--api=vk", "--mode-set"};
+	parse_fails("mode-set needs exclusive", 3, mode_set_alone);
+	char *mode_set_dxgi[] = {"redblue", "--api=dxgi", "--exclusive", "--mode-set"};
+	parse_fails("mode-set is not for dxgi", 4, mode_set_dxgi);
 	char *exclusive_and_borderless[] = {"redblue", "--api=dxgi", "--exclusive", "--fullscreen"};
 	parse_fails("exclusive with borderless", 4, exclusive_and_borderless);
 	char *list_and_api[] = {"redblue", "--list", "--api=gl"};

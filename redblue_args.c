@@ -39,6 +39,12 @@ redblue_parse_args(int argc, char **argv, struct redblue_args *out, char *error,
 			out->fullscreen = true;
 		} else if (strcmp(arg, "--exclusive") == 0) {
 			out->exclusive = true;
+		} else if (strcmp(arg, "--mode-set") == 0) {
+			out->mode_set = true;
+		} else if (strcmp(arg, "--vk-fse") == 0) {
+			out->vk_fse = true;
+		} else if (strcmp(arg, "--mono") == 0) {
+			out->mono = true;
 		} else if ((v = value_of(arg, "--api=")) != NULL) {
 			if (strcmp(v, "dxgi") == 0) {
 				out->api = REDBLUE_API_DXGI;
@@ -78,8 +84,20 @@ redblue_parse_args(int argc, char **argv, struct redblue_args *out, char *error,
 		snprintf(error, error_size, "need exactly one of --list or --api=");
 		return false;
 	}
-	if (out->exclusive && (out->api != REDBLUE_API_DXGI || out->fullscreen)) {
-		snprintf(error, error_size, "--exclusive is for --api=dxgi, without --fullscreen");
+	if ((int)out->fullscreen + (int)out->exclusive + (int)out->vk_fse > 1) {
+		snprintf(error, error_size, "use one of --fullscreen, --exclusive, --vk-fse");
+		return false;
+	}
+	if (out->mono && out->api != REDBLUE_API_VK) {
+		snprintf(error, error_size, "--mono is for --api=vk");
+		return false;
+	}
+	if (out->vk_fse && out->api != REDBLUE_API_VK) {
+		snprintf(error, error_size, "--vk-fse is for --api=vk");
+		return false;
+	}
+	if (out->mode_set && (!out->exclusive || out->api == REDBLUE_API_DXGI)) {
+		snprintf(error, error_size, "--mode-set is for --api=gl|vk with --exclusive");
 		return false;
 	}
 	return true;

@@ -42,6 +42,8 @@ struct target
 	// NULL when the adapter has no outputs (e.g. a laptop dGPU).
 	IDXGIOutput *output;
 	RECT rect;
+	HMONITOR monitor;
+	wchar_t device[32];
 };
 
 struct stopwatch
@@ -73,6 +75,27 @@ print_rate(const char *api, unsigned presents, const struct stopwatch *s)
 	double elapsed = stopwatch_seconds(s);
 	printf("%s presents=%u elapsed_s=%.3f present_rate_hz=%.2f\n", api, presents, elapsed,
 	       elapsed > 0.0 ? presents / elapsed : 0.0);
+}
+
+// Prints the present rate of each full second while the loop runs.
+struct rate_meter
+{
+	const char *api;
+	unsigned second;
+	unsigned presents_at_second;
+};
+
+static void
+rate_meter_tick(struct rate_meter *m, unsigned presents, const struct stopwatch *s)
+{
+	double elapsed = stopwatch_seconds(s);
+	while (elapsed >= (double)(m->second + 1)) {
+		printf("%s second=%u presents_in_second=%u\n", m->api, m->second + 1,
+		       presents - m->presents_at_second);
+		fflush(stdout);
+		m->presents_at_second = presents;
+		m->second++;
+	}
 }
 
 static UINT
@@ -176,9 +199,15 @@ open_target(const struct redblue_args *args, struct target *t)
 		DXGI_OUTPUT_DESC od;
 		IDXGIOutput_GetDesc(t->output, &od);
 		t->rect = od.DesktopCoordinates;
+		t->monitor = od.Monitor;
+		wcsncpy(t->device, od.DeviceName, sizeof(t->device) / sizeof(t->device[0]) - 1);
+		DEVMODEW dm = {.dmSize = sizeof(dm)};
+		EnumDisplaySettingsW(t->device, ENUM_CURRENT_SETTINGS, &dm);
 		printf("target adapter=%u name=\"%s\" output=%u device=%ls stereo_modes=%u\n",
 		       adapter, t->adapter_name, output, od.DeviceName,
 		       count_stereo_modes(t->output));
+		printf("target current_mode=%lux%lu@%luHz bpp=%lu\n", dm.dmPelsWidth, dm.dmPelsHeight,
+		       dm.dmDisplayFrequency, dm.dmBitsPerPel);
 	} else if (hr == DXGI_ERROR_NOT_FOUND && output == 0) {
 		t->rect = (RECT){0, 0, 1280, 720};
 		printf("target adapter=%u name=\"%s\" output=none (adapter has no outputs)\n",
@@ -216,6 +245,84 @@ target_window(const struct target *t, const wchar_t *title, bool borderless)
 	SetForegroundWindow(hwnd);
 	window_pump_messages();
 	return hwnd;
+}
+
+// gl/vk --exclusive: what GLFW 3.4 glfwSetWindowMonitor(window, monitor, 0, 0,
+// mode.width, mode.height, mode.refreshRate) does on Win32 with the monitor's
+// current mode:
+//   win32_window.c getWindowStyle/getWindowExStyle: WS_POPUP | WS_CLIPSIBLINGS |
+//     WS_CLIPCHILDREN, WS_EX_APPWINDOW | WS_EX_TOPMOST
+//   acquireMonitor: SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+//     _glfwSetVideoModeWin32 returns without ChangeDisplaySettingsExW because
+//     the requested mode is the current one (win32_monitor.c)
+//   _glfwSetWindowMonitorWin32: SetWindowPos(HWND_TOPMOST, rcMonitor,
+//     SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOCOPYBITS)
+// --mode-set additionally calls ChangeDisplaySettingsExW(device, current mode,
+// CDS_FULLSCREEN), as GLFW does when the mode differs; restored on exit like
+// _glfwRestoreVideoModeWin32.
+struct exclusive_window
+{
+	HWND hwnd;
+	bool mode_changed;
+	wchar_t device[32];
+};
+
+static bool
+exclusive_window_open(const struct target *t, const wchar_t *title, bool mode_set,
+                      struct exclusive_window *out)
+{
+	memset(out, 0, sizeof(*out));
+	if (t->output == NULL) {
+		printf("error=exclusive fullscreen needs an output of the adapter\n");
+		return false;
+	}
+	wcsncpy(out->device, t->device, sizeof(out->device) / sizeof(out->device[0]) - 1);
+	SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+	if (mode_set) {
+		DEVMODEW dm = {.dmSize = sizeof(dm)};
+		EnumDisplaySettingsW(t->device, ENUM_CURRENT_SETTINGS, &dm);
+		dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+		LONG result = ChangeDisplaySettingsExW(t->device, &dm, NULL, CDS_FULLSCREEN, NULL);
+		out->mode_changed = result == DISP_CHANGE_SUCCESSFUL;
+		printf("exclusive mode_set=%lux%lu@%luHz result=%ld\n", dm.dmPelsWidth, dm.dmPelsHeight,
+		       dm.dmDisplayFrequency, result);
+	}
+	MONITORINFO mi = {.cbSize = sizeof(mi)};
+	GetMonitorInfoW(t->monitor, &mi);
+	RECT r = mi.rcMonitor;
+	out->hwnd = window_create_ex(title, WS_EX_APPWINDOW | WS_EX_TOPMOST,
+	                             WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, r.left, r.top,
+	                             r.right - r.left, r.bottom - r.top);
+	SetWindowPos(out->hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
+	             SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+	SetForegroundWindow(out->hwnd);
+	window_pump_messages();
+	printf("exclusive window=glfw-style rect=%ld,%ld %ldx%ld topmost=1 mode_set=%d\n", r.left,
+	       r.top, r.right - r.left, r.bottom - r.top, mode_set);
+	return true;
+}
+
+static void
+exclusive_window_close(struct exclusive_window *w)
+{
+	if (w->hwnd != NULL) {
+		DestroyWindow(w->hwnd);
+		w->hwnd = NULL;
+	}
+	if (w->mode_changed) {
+		ChangeDisplaySettingsExW(w->device, NULL, NULL, CDS_FULLSCREEN, NULL);
+		w->mode_changed = false;
+	}
+	SetThreadExecutionState(ES_CONTINUOUS);
+}
+
+static const char *
+window_kind(const struct redblue_args *args)
+{
+	return args->exclusive ? "exclusive-fullscreen"
+	       : args->vk_fse  ? "vk-full-screen-exclusive"
+	       : args->fullscreen ? "borderless-fullscreen"
+	                          : "windowed";
 }
 
 static int
@@ -294,6 +401,7 @@ run_dxgi(const struct target *t, const struct redblue_args *args)
 	struct stopwatch clock = stopwatch_start();
 	unsigned presents = 0;
 	unsigned occluded = 0;
+	struct rate_meter meter = {.api = "dxgi"};
 	HRESULT present_hr = S_OK;
 	while (window_pump_messages() && stopwatch_seconds(&clock) < args->seconds) {
 		ID3D11DeviceContext_ClearRenderTargetView(context, views[0], EYE_COLORS[0]);
@@ -306,6 +414,7 @@ run_dxgi(const struct target *t, const struct redblue_args *args)
 		// exclusive fullscreen lost).
 		occluded += present_hr == DXGI_STATUS_OCCLUDED ? 1u : 0u;
 		presents++;
+		rate_meter_tick(&meter, presents, &clock);
 	}
 	print_rate("dxgi", presents, &clock);
 	printf("dxgi last_present_hr=0x%08lx occluded_presents=%u\n", (unsigned long)present_hr,
@@ -331,7 +440,16 @@ typedef BOOL(WINAPI *swap_interval_fn)(int interval);
 static int
 run_gl(const struct target *t, const struct redblue_args *args)
 {
-	HWND hwnd = target_window(t, L"redblue OpenGL", args->fullscreen);
+	struct exclusive_window excl = {0};
+	HWND hwnd;
+	if (args->exclusive) {
+		if (!exclusive_window_open(t, L"redblue OpenGL", args->mode_set, &excl)) {
+			return EXIT_ERROR;
+		}
+		hwnd = excl.hwnd;
+	} else {
+		hwnd = target_window(t, L"redblue OpenGL", args->fullscreen);
+	}
 	HDC hdc = GetDC(hwnd);
 	int total = DescribePixelFormat(hdc, 1, sizeof(PIXELFORMATDESCRIPTOR), NULL);
 	int chosen = 0;
@@ -353,6 +471,8 @@ run_gl(const struct target *t, const struct redblue_args *args)
 	if (chosen == 0) {
 		ReleaseDC(hwnd, hdc);
 		DestroyWindow(hwnd);
+		excl.hwnd = NULL;
+		exclusive_window_close(&excl);
 		return EXIT_NO_STEREO;
 	}
 
@@ -375,17 +495,20 @@ run_gl(const struct target *t, const struct redblue_args *args)
 	       gl_renderer_matches_adapter(renderer != NULL ? renderer : "", t->adapter_name), stereo);
 	swap_interval_fn swap_interval = (swap_interval_fn)(void *)wglGetProcAddress("wglSwapIntervalEXT");
 	printf("gl swap_interval_1=%d window=%s\n", swap_interval != NULL && swap_interval(1),
-	       args->fullscreen ? "borderless-fullscreen" : "windowed");
+	       window_kind(args));
 	if (!stereo) {
 		wglMakeCurrent(NULL, NULL);
 		wglDeleteContext(context);
 		ReleaseDC(hwnd, hdc);
 		DestroyWindow(hwnd);
+		excl.hwnd = NULL;
+		exclusive_window_close(&excl);
 		return EXIT_NO_STEREO;
 	}
 
 	struct stopwatch clock = stopwatch_start();
 	unsigned presents = 0;
+	struct rate_meter meter = {.api = "gl"};
 	GLenum first_error = GL_NO_ERROR;
 	while (window_pump_messages() && stopwatch_seconds(&clock) < args->seconds) {
 		const GLenum buffers[2] = {GL_BACK_LEFT, GL_BACK_RIGHT};
@@ -402,6 +525,7 @@ run_gl(const struct target *t, const struct redblue_args *args)
 			first_error = glGetError();
 		}
 		presents++;
+		rate_meter_tick(&meter, presents, &clock);
 	}
 	print_rate("gl", presents, &clock);
 	printf("gl first_error=0x%04x\n", first_error);
@@ -410,6 +534,8 @@ run_gl(const struct target *t, const struct redblue_args *args)
 	wglDeleteContext(context);
 	ReleaseDC(hwnd, hdc);
 	DestroyWindow(hwnd);
+	excl.hwnd = NULL;
+	exclusive_window_close(&excl);
 	return first_error == GL_NO_ERROR ? EXIT_OK : EXIT_ERROR;
 }
 
@@ -466,16 +592,34 @@ find_physical_device(VkInstance instance, LUID luid)
 	return found;
 }
 
+static bool
+has_instance_extension(const char *name)
+{
+	uint32_t count = 0;
+	vkEnumerateInstanceExtensionProperties(NULL, &count, NULL);
+	VkExtensionProperties *props = calloc(count ? count : 1, sizeof(*props));
+	vkEnumerateInstanceExtensionProperties(NULL, &count, props);
+	bool found = false;
+	for (uint32_t i = 0; i < count && !found; i++) {
+		found = strcmp(props[i].extensionName, name) == 0;
+	}
+	free(props);
+	return found;
+}
+
 static int
 run_vk(const struct target *t, const struct redblue_args *args)
 {
-	const char *instance_ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+	// VK_EXT_full_screen_exclusive requires VK_KHR_get_surface_capabilities2.
+	const bool caps2 = has_instance_extension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+	const char *instance_ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+	                              VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME};
 	VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 	                         .pApplicationName = "redblue",
 	                         .apiVersion = VK_API_VERSION_1_1};
 	VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
 	                            .pApplicationInfo = &app,
-	                            .enabledExtensionCount = 2,
+	                            .enabledExtensionCount = caps2 ? 3u : 2u,
 	                            .ppEnabledExtensionNames = instance_ext};
 	VkInstance instance;
 	VkResult res = vkCreateInstance(&ici, NULL, &instance);
@@ -487,10 +631,28 @@ run_vk(const struct target *t, const struct redblue_args *args)
 		printf("error=no Vulkan device with the adapter's LUID\n");
 		return EXIT_ERROR;
 	}
-	printf("vk full_screen_exclusive_available=%d\n",
-	       has_extension(gpu, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME));
+	const bool fse_available =
+	    caps2 && has_extension(gpu, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+	printf("vk full_screen_exclusive_available=%d\n", fse_available);
+	if (args->vk_fse && !fse_available) {
+		printf("error=--vk-fse: VK_EXT_full_screen_exclusive is not available on this device\n");
+		return EXIT_ERROR;
+	}
+	if (args->vk_fse && t->output == NULL) {
+		printf("error=--vk-fse needs an output of the adapter\n");
+		return EXIT_ERROR;
+	}
 
-	HWND hwnd = target_window(t, L"redblue Vulkan", args->fullscreen);
+	struct exclusive_window excl = {0};
+	HWND hwnd;
+	if (args->exclusive) {
+		if (!exclusive_window_open(t, L"redblue Vulkan", args->mode_set, &excl)) {
+			return EXIT_ERROR;
+		}
+		hwnd = excl.hwnd;
+	} else {
+		hwnd = target_window(t, L"redblue Vulkan", args->fullscreen || args->vk_fse);
+	}
 	VkWin32SurfaceCreateInfoKHR sci = {.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
 	                                   .hinstance = GetModuleHandleW(NULL),
 	                                   .hwnd = hwnd};
@@ -520,17 +682,19 @@ run_vk(const struct target *t, const struct redblue_args *args)
 	}
 	printf("vk surface_supported=%d max_image_array_layers=%u transfer_dst=%d window=%s\n",
 	       family != UINT32_MAX, caps.maxImageArrayLayers,
-	       (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0,
-	       args->fullscreen ? "borderless-fullscreen" : "windowed");
+	       (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0, window_kind(args));
 	if (family == UINT32_MAX) {
 		printf("error=no graphics queue family can present to the window\n");
 		return EXIT_ERROR;
 	}
-	if (caps.maxImageArrayLayers < 2) {
-		vkDestroySurfaceKHR(instance, surface, NULL);
-		vkDestroyInstance(instance, NULL);
-		DestroyWindow(hwnd);
-		return EXIT_NO_STEREO;
+	// Without stereo the run continues with one layer, so the present rate of
+	// the window mode is still measured; the exit code stays "no stereo".
+	const bool stereo_offered = caps.maxImageArrayLayers >= 2;
+	const uint32_t layers = stereo_offered && !args->mono ? 2u : 1u;
+	if (!stereo_offered) {
+		printf("vk stereo=unavailable running=mono-for-present-rate\n");
+	} else if (args->mono) {
+		printf("vk stereo=off running=mono-control\n");
 	}
 	if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
 		printf("error=swapchain images cannot be cleared (no TRANSFER_DST usage)\n");
@@ -554,11 +718,12 @@ run_vk(const struct target *t, const struct redblue_args *args)
 	                               .queueFamilyIndex = family,
 	                               .queueCount = 1,
 	                               .pQueuePriorities = &priority};
-	const char *device_ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+	const char *device_ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+	                            VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME};
 	VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 	                          .queueCreateInfoCount = 1,
 	                          .pQueueCreateInfos = &qci,
-	                          .enabledExtensionCount = 1,
+	                          .enabledExtensionCount = args->vk_fse ? 2u : 1u,
 	                          .ppEnabledExtensionNames = device_ext};
 	VkDevice device;
 	res = vkCreateDevice(gpu, &dci, NULL, &device);
@@ -582,13 +747,21 @@ run_vk(const struct target *t, const struct redblue_args *args)
 	while (!(caps.supportedCompositeAlpha & alpha)) {
 		alpha <<= 1;
 	}
+	VkSurfaceFullScreenExclusiveWin32InfoEXT fse_win32 = {
+	    .sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT,
+	    .hmonitor = t->monitor};
+	VkSurfaceFullScreenExclusiveInfoEXT fse_info = {
+	    .sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT,
+	    .pNext = &fse_win32,
+	    .fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_APPLICATION_CONTROLLED_EXT};
 	VkSwapchainCreateInfoKHR swci = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+	                                 .pNext = args->vk_fse ? &fse_info : NULL,
 	                                 .surface = surface,
 	                                 .minImageCount = image_count,
 	                                 .imageFormat = format.format,
 	                                 .imageColorSpace = format.colorSpace,
 	                                 .imageExtent = extent,
-	                                 .imageArrayLayers = 2,
+	                                 .imageArrayLayers = layers,
 	                                 .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
 	                                 .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
 	                                 .preTransform = caps.currentTransform,
@@ -597,10 +770,24 @@ run_vk(const struct target *t, const struct redblue_args *args)
 	                                 .clipped = VK_TRUE};
 	VkSwapchainKHR swapchain;
 	res = vkCreateSwapchainKHR(device, &swci, NULL, &swapchain);
-	printf("vk swapchain_result=%d layers=2 extent=%ux%u format=%d present_mode=fifo\n", res,
-	       extent.width, extent.height, format.format);
+	printf("vk swapchain_result=%d layers=%u extent=%ux%u format=%d present_mode=fifo\n", res,
+	       layers, extent.width, extent.height, format.format);
 	if (res != VK_SUCCESS) {
 		return EXIT_ERROR;
+	}
+	PFN_vkReleaseFullScreenExclusiveModeEXT release_fse = NULL;
+	if (args->vk_fse) {
+		PFN_vkAcquireFullScreenExclusiveModeEXT acquire_fse =
+		    (PFN_vkAcquireFullScreenExclusiveModeEXT)vkGetDeviceProcAddr(
+		        device, "vkAcquireFullScreenExclusiveModeEXT");
+		release_fse = (PFN_vkReleaseFullScreenExclusiveModeEXT)vkGetDeviceProcAddr(
+		    device, "vkReleaseFullScreenExclusiveModeEXT");
+		VkResult fse_res = acquire_fse != NULL ? acquire_fse(device, swapchain)
+		                                       : VK_ERROR_EXTENSION_NOT_PRESENT;
+		printf("vk full_screen_exclusive_acquire=%d (0 = acquired)\n", fse_res);
+		if (fse_res != VK_SUCCESS) {
+			release_fse = NULL;
+		}
 	}
 
 	enum { MAX_IMAGES = 8 };
@@ -623,7 +810,7 @@ run_vk(const struct target *t, const struct redblue_args *args)
 		vkCreateSemaphore(device, &sem_info, NULL, &rendered[i]);
 		VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		vkBeginCommandBuffer(cmds[i], &begin);
-		VkImageSubresourceRange both = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2};
+		VkImageSubresourceRange both = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
 		VkImageMemoryBarrier to_clear = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
 		                                 .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
 		                                 .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -634,7 +821,7 @@ run_vk(const struct target *t, const struct redblue_args *args)
 		                                 .subresourceRange = both};
 		vkCmdPipelineBarrier(cmds[i], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 		                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &to_clear);
-		for (uint32_t eye = 0; eye < 2; eye++) {
+		for (uint32_t eye = 0; eye < layers; eye++) {
 			VkClearColorValue color;
 			memcpy(color.float32, EYE_COLORS[eye], sizeof(color.float32));
 			VkImageSubresourceRange layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, eye, 1};
@@ -660,6 +847,7 @@ run_vk(const struct target *t, const struct redblue_args *args)
 
 	struct stopwatch clock = stopwatch_start();
 	unsigned presents = 0;
+	struct rate_meter meter = {.api = "vk"};
 	VkResult present_res = VK_SUCCESS;
 	while (window_pump_messages() && stopwatch_seconds(&clock) < args->seconds) {
 		vkWaitForFences(device, 1, &done, VK_TRUE, UINT64_MAX);
@@ -693,11 +881,15 @@ run_vk(const struct target *t, const struct redblue_args *args)
 			break;
 		}
 		presents++;
+		rate_meter_tick(&meter, presents, &clock);
 	}
 	print_rate("vk", presents, &clock);
 	printf("vk last_present_result=%d\n", present_res);
 
 	vkDeviceWaitIdle(device);
+	if (release_fse != NULL) {
+		printf("vk full_screen_exclusive_release=%d\n", release_fse(device, swapchain));
+	}
 	vkDestroyFence(device, done, NULL);
 	vkDestroySemaphore(device, acquired, NULL);
 	for (uint32_t i = 0; i < count; i++) {
@@ -709,18 +901,28 @@ run_vk(const struct target *t, const struct redblue_args *args)
 	vkDestroySurfaceKHR(instance, surface, NULL);
 	vkDestroyInstance(instance, NULL);
 	DestroyWindow(hwnd);
-	return present_res == VK_SUCCESS || present_res == VK_SUBOPTIMAL_KHR ? EXIT_OK : EXIT_ERROR;
+	excl.hwnd = NULL;
+	exclusive_window_close(&excl);
+	if (present_res != VK_SUCCESS && present_res != VK_SUBOPTIMAL_KHR) {
+		return EXIT_ERROR;
+	}
+	return layers == 2 ? EXIT_OK : stereo_offered ? EXIT_OK : EXIT_NO_STEREO;
 }
 
 static const char USAGE[] =
     "usage: redblue --list\n"
     "       redblue --api=dxgi|gl|vk [--adapter=N] [--output=N] [--seconds=S]\n"
-    "               [--fullscreen | --exclusive]\n"
+    "               [--fullscreen | --exclusive [--mode-set] | --vk-fse] [--mono]\n"
     "  left eye = blue, right eye = red, vsync on; Esc or close ends early\n"
     "  --adapter/--output  indices from --list (default: the Windows main screen)\n"
     "  --seconds=S         run time (default 10)\n"
     "  --fullscreen        borderless window covering the output\n"
-    "  --exclusive         dxgi only: exclusive fullscreen (SetFullscreenState)\n"
+    "  --exclusive         dxgi: SetFullscreenState; gl/vk: GLFW glfwSetWindowMonitor\n"
+    "                      equivalent (topmost popup on the monitor, current mode)\n"
+    "  --mode-set          gl/vk --exclusive: also ChangeDisplaySettingsExW(CDS_FULLSCREEN)\n"
+    "  --vk-fse            vk: VK_EXT_full_screen_exclusive (application controlled)\n"
+    "  --mono              vk: one-layer swapchain, control run without stereo\n"
+    "  every run prints presents per second and a present_rate_hz summary\n"
     "exit: 0 API accepted two-eye frames (check the glasses), 1 error, 2 API offers no stereo, 64 usage\n";
 
 int
@@ -732,6 +934,15 @@ main(int argc, char **argv)
 		fprintf(stderr, "%s\n%s", error, USAGE);
 		return EXIT_USAGE;
 	}
+	// As GLFW 3.4 (win32_init.c, Windows 10 1703+): per-monitor DPI aware, so a
+	// window covering the output gets the output's real pixel size. A
+	// DPI-unaware window is scaled by DWM on scaled outputs and always composed.
+	typedef BOOL(WINAPI * set_dpi_context_fn)(HANDLE);
+	set_dpi_context_fn set_dpi_context = (set_dpi_context_fn)(void *)GetProcAddress(
+	    GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4
+	printf("dpi_awareness=per-monitor-v2 set=%d\n",
+	       set_dpi_context != NULL && set_dpi_context((HANDLE)(INT_PTR)-4));
 	if (args.list) {
 		return list_targets();
 	}

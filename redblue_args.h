@@ -24,8 +24,18 @@ struct redblue_args
 	double seconds;
 	// Borderless window covering the output (all APIs).
 	bool fullscreen;
-	// DXGI exclusive fullscreen (SetFullscreenState).
+	// Exclusive fullscreen. dxgi: SetFullscreenState. gl/vk: what GLFW's
+	// glfwSetWindowMonitor does on Win32 with the monitor's current mode (a
+	// WS_POPUP, WS_EX_TOPMOST window on the monitor rect).
 	bool exclusive;
+	// gl/vk with --exclusive: also ChangeDisplaySettingsExW(CDS_FULLSCREEN) to
+	// the current mode. GLFW skips that call when the mode is unchanged.
+	bool mode_set;
+	// vk only: VK_EXT_full_screen_exclusive, application controlled, on a
+	// borderless window covering the output.
+	bool vk_fse;
+	// vk only: one-layer swapchain (control run: same window, no stereo).
+	bool mono;
 };
 
 bool

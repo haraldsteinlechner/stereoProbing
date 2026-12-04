@@ -12,6 +12,11 @@ window_register_class(void);
 HWND
 window_create(const wchar_t *title, DWORD style, int x, int y, int width, int height);
 
+// As window_create, with an extended style.
+HWND
+window_create_ex(const wchar_t *title, DWORD ex_style, DWORD style, int x, int y, int width,
+                 int height);
+
 // Dispatches pending messages. Returns false once the window was closed or
 // Escape was pressed.
 bool

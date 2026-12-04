@@ -27,15 +27,22 @@ window_register_class(void)
 }
 
 HWND
-window_create(const wchar_t *title, DWORD style, int x, int y, int width, int height)
+window_create_ex(const wchar_t *title, DWORD ex_style, DWORD style, int x, int y, int width,
+                 int height)
 {
-	HWND hwnd = CreateWindowExW(0, CLASS_NAME, title, style | WS_VISIBLE, x, y, width, height, NULL,
-	                            NULL, GetModuleHandleW(NULL), NULL);
+	HWND hwnd = CreateWindowExW(ex_style, CLASS_NAME, title, style | WS_VISIBLE, x, y, width, height,
+	                            NULL, NULL, GetModuleHandleW(NULL), NULL);
 	if (hwnd == NULL) {
 		fprintf(stderr, "CreateWindowExW failed: %lu\n", GetLastError());
 		exit(1);
 	}
 	return hwnd;
+}
+
+HWND
+window_create(const wchar_t *title, DWORD style, int x, int y, int width, int height)
+{
+	return window_create_ex(title, 0, style, x, y, width, height);
 }
 
 bool
